@@ -2,7 +2,7 @@
 
 > 分析日期：2026-08-27  
 > 仓库：`PrismaXAI/prismax-blog-rp`  
-> 本地路径：`/Users/wanxin/PycharmProjects/WORK/Prismax/prismax-blog-rp`  
+> 本地路径：`/Users/wanxin/PycharmProjects/WORK/Prismax/PrismaXAI/prismax-blog-rp`  
 > 数据来源：README、源码、Docker/nginx 配置；未执行远端部署验证。
 
 ---
@@ -132,7 +132,7 @@ Custom domain 映射不在本 repo 管理；E2E 时向 Release owner 确认 Beta
 ### 4.1 方式 A：静态 HTTP Server（推荐，路径与生产一致）
 
 ```bash
-cd /Users/wanxin/PycharmProjects/WORK/Prismax/prismax-blog-rp
+cd /Users/wanxin/PycharmProjects/WORK/Prismax/PrismaXAI/prismax-blog-rp
 python3 -m http.server 8000
 ```
 
@@ -143,7 +143,7 @@ python3 -m http.server 8000
 ### 4.2 方式 B：Docker（与 Cloud Run 一致）
 
 ```bash
-cd /Users/wanxin/PycharmProjects/WORK/Prismax/prismax-blog-rp
+cd /Users/wanxin/PycharmProjects/WORK/Prismax/PrismaXAI/prismax-blog-rp
 docker build -t prismax-blog-rp:local .
 docker run --rm -p 8080:8080 prismax-blog-rp:local
 ```

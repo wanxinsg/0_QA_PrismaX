@@ -12,7 +12,7 @@
 脚本：`0_QA_TestFramework/sdk/data_collection/run_collector_test_mode.sh`
 
 ```bash
-cd /Users/wanxin/PycharmProjects/WORK/Prismax/0_QA_TestFramework/sdk/data_collection
+cd /Users/wanxin/PycharmProjects/WORK/Prismax/QA/0_QA_TestFramework/sdk/data_collection
 ./run_collector_test_mode.sh setup    # 建 venv、装依赖
 ./run_collector_test_mode.sh check    # 自检 + 后端单测（不联网）
 ./run_collector_test_mode.sh launch   # 写入测试模式并启动（默认命令）
@@ -82,7 +82,7 @@ Mac 上**不能**录制：相机、遥测、录制子进程都要求 Linux（`ca
 ### 步骤 0：准备（只需做一次）
 
 ```bash
-cd /Users/wanxin/PycharmProjects/WORK/Prismax/teleop-data-collection-software
+cd /Users/wanxin/PycharmProjects/WORK/Prismax/PrismaXAI/teleop-data-collection-software
 
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-desktop.txt
@@ -255,7 +255,7 @@ PY
 ## 7. 一页速查
 
 ```bash
-cd /Users/wanxin/PycharmProjects/WORK/Prismax/teleop-data-collection-software
+cd /Users/wanxin/PycharmProjects/WORK/Prismax/PrismaXAI/teleop-data-collection-software
 python3 -m venv .venv
 .venv/bin/python -m pip install -r requirements-desktop.txt
 export PRISMAX_COLLECTOR_DATA=/tmp/prismax-collector-test
