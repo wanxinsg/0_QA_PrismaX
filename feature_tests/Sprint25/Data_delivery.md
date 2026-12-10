@@ -6,13 +6,7 @@
 > - `abaka_delivery.md`：Abaka 交付的基线说明（整理于 11-19，对象是 Verlet YAM4）。
 > - `Aktoria_delivery.md`：`9678ddc`→`24f000b`（11-28~11-29）共 9 个 commit 的逻辑分析（Yun 工位与 Aktoria 订单策略）。
 > - 样例包：`0_QA_Assistance/AAA/stg2-048444`（§6.1 目录树据此展开）。
->
-> 本文覆盖到 `testing` 分支最新的 `0d4c42e`（11-30）。其中 `442fb6f` 起的 4 个新 commit 的影响已并入各章节，<span style="color:#cf222e">用红色标出</span>：
-> - <span style="color:#cf222e">`442fb6f`、`e0153e0`：Order 73 的 Verlet 任务改用固定版本的 Drive 审核清单（§3.5、§13）。</span>
-> - <span style="color:#cf222e">`89cbee0`：转换改在 Cloud Run Job 里执行（§2.1），转换超时改为 90 分钟（§5.1），7 个 Bio Lab 任务放行（§3.5）。</span>
-> - <span style="color:#cf222e">`0d4c42e`：长任务并发提到 200（§2.1）。</span>
-> - <span style="color:#cf222e">以上 4 个 commit 都带 `[skip ci]`；资产摘要变化对整单报告的影响见 §6.2，测试点见 §15。</span>
->
+
 > 本文分三部分：
 > - **第一部分（§1–§7）**：交付的整体流程，从订单取数、任务匹配、单段交付、转换流水线，到输出、整单报告和重试。其中 **§6.1** 展开单个 `stg2-*` 包内文件结构、`observation.state` 位置、parquet 打开方式，以及 **URDF 推算末端位姿（§6.1.5）**。
 > - **第二部分（§8–§14）**：对比现有的两种交付——Abaka（Verlet）和 Aktoria（Yun 工位加组织 18 策略）。
@@ -131,7 +125,7 @@ Abaka 执行服务（Dockerfile.abaka，py3.12，ORDER_DELIVERY_EXECUTOR=abaka�
 
 | 情形 | 做法 |
 | --- | --- |
-| **非 Biology**（11-22 `270a129` 起） | 入队和执行前，按 episode 当前 `task_id` 查 `data_tasks.scenario` 与 `data_tasks_abaka`（`task_text`、`task_family`、`success_predicate`、`instruction_variants`、`annotation_model`），存入 `config.database_task`。转换时取 MCAP `/task_info` 的录制文字，必须落在候选标题内（`scenario`、`task_text`、`instruction_variants`，以及代码里 `RECORDED_TITLES` 补充的旧标题），否则报 `TaskMismatch`。task 49 的 "Ensure LiPo voltage with multimeter" 例外，走 `tasks.json` 的专门条目 |
+| **非 Biology**（11-22 `270a129` 起） | 入队和执行前，按 episode 当前 `task_id` 查 `data_tasks.scenario` 与 `data_tasks_abaka`（`task_text`、`task_family`、`success_predicate`、`instruction_variants`、`annotation_model`），存入 `config.database_task`。转换时取 MCAP `/task_info` 的录制文字，必须落在候选标题内（`scenario`、`task_text`、`instruction_variants`，以及代码里 `RECORDED_TITLES` 补充的旧标题），否则报 `TaskMismatch`。task 49 的 "Ensure LiPo voltage with multimeter" 例外，走 `tasks.json` 的专门条目。<span style="color:green">**task 155（Verlet "Others"，`verlet_others.py`）**：在 `episode_task()` 中最先判断（先于 Bio / 非 Bio 分支），取 `/task_info` 的录制文字按正则匹配 `verlet_155_review.json`；若无匹配且 `order_key == 73`，再从 `ord73_verlet_155_instructions.json` 按原始文字精确查找（12-08 `27414795` 新增）；仍无结果则报 `TaskMismatch`。</span> |
 | **Biology**（`task_id == 131`，或任务名为 biology lab / bio lab） | 走 BIO-NEW 离线题库（`bio_tasks.py`）：靠 `/task_info` 里的 `BIO-NEW-###`，或订单快照里的 task 131，再按指令或标题唯一匹配；多候选、有历史版本、编号冲突、缺成功标准都直接报错 |
 
 <span style="color:#cf222e">此外还有一个只对 **Order 73** 生效的前置规则（11-30 `442fb6f`）：Order 73 里 Verlet 的 Biology Lab 录制，如果 episode 在已审核清单（2230 个）里，直接使用 Google Drive 任务工作簿里审核过的任务定义，**优先于**上面两种方式。详见 §3.5。</span>
@@ -177,6 +171,76 @@ Abaka 执行服务（Dockerfile.abaka，py3.12，ORDER_DELIVERY_EXECUTOR=abaka�
 - <span style="color:#cf222e">`bio_new_tasks.manifest.json` 更新了运行时哈希，并新增 `task_review_workbook` 字段。已有的测试会校验这个哈希，改过数据而不更新 manifest 会失败。</span>
 - <span style="color:#cf222e">这 7 个任务属于共用的 Bio 题库，所以**不限于 Order 73**。以前因这 7 个任务失败的其他订单的行，现在可以交付。</span>
 
+### 3.6 12-08 新增：task 155 Order 73 回退 与 Verlet 关节时间戳去重
+
+<span style="color:green">**task 155 Order 73 精确文本回退（`27414795`）。** `episode_task()` 在处理 `platform_task_id == 155 AND capture_profile == verlet_mp4` 时调用 `verlet_others.recorded_others_task()`。原逻辑要求录制文字恰好命中 `verlet_155_review.json` 中某一条目的正则 `match` 字段（唯一匹配），否则报 `TaskMismatch`。</span>
+
+<span style="color:green">Order 73 存在一批 task 155 录制文字无法命中任何正则的 episode（内容符合实际任务，但表达方式未被正则覆盖）。新增 `config/ord73_verlet_155_instructions.json`，存储这些 episode 的精确指令文本到任务定义的映射。`recorded_others_task()` 新增 `order_key` 参数（由 `build_packet.episode_task()` 传入 `row.get('order_key')`），当正则匹配为零条目且 `order_key == 73` 时，查询该 JSON 文件；仍未命中才抛 `TaskMismatch`。</span>
+
+<span style="color:green">**优先级更新（含 12-08）：** Order 73 Bio 131 Drive 清单 → task 155 正则匹配 → task 155 Order 73 精确回退 → 非 Bio 数据库定义 → Bio BIO-NEW 题库。</span>
+
+<span style="color:green">**Verlet 关节时间戳去重（`29c87466`，`[skip ci]`）。** Verlet 录制的 MCAP 中，部分关节 topic 会出现多条消息具有相同 `header.stamp`（即 ROS 时间戳相同），导致后续"strictly increasing timestamps"校验失败。</span>
+
+<span style="color:green">新增 `episode_messages(stream, topics, capture_profile)` 函数（`build_packet.py`），行为如下：</span>
+
+<span style="color:green">
+
+| 情形 | 行为 |
+| --- | --- |
+| `capture_profile != 'verlet_mp4'` | 直接透传，原样 `yield` 所有消息 |
+| `capture_profile == 'verlet_mp4'` | 仅对 `ARM_TOPICS`（关节 topic）去重：每个 topic 维护一个已见时间戳集合；相同时间戳的第二条及之后的消息被丢弃（计数写入日志），第一条保留 |
+| 相机及其他 topic | 不去重，原样透传 |
+
+</span>
+
+<span style="color:green">`read_mcap()` 新增 `capture_profile` 参数，改用 `episode_messages()` 替代原来直接调用 `make_reader().iter_decoded_messages()`。调用链同步更新：`convert_abaka.inspect_episode()` 和 `prepare_yam_t1.main()` 均已传入 `capture_profile`。**Yun RealSense / ZED 路径不受影响。**</span>
+
+<span style="color:green">**测试覆盖（`test_gripper_calibration.py`）。** 新增 `test_verlet_keeps_first_joint_sample_per_topic_before_measuring_ranges`：构造每个 gripper topic 三条消息（时间戳 `1→2→1`，value `2→3→9`），调用 `read_mcap(..., capture_profile='verlet_mp4', collect_gripper_ranges=True)`，断言：（1）各 topic 只保留时间戳 1 和 2 的两条（value `2、3`，重复的 `9` 丢弃）；（2）夹爪范围统计 `sample_count=2`、`max_rad=3`；（3）相机帧数不受影响；（4）同一路径不加 `capture_profile` 时，原路径遇到重复时间戳仍抛"strictly increasing timestamps"。</span>
+
+### 3.7 Order 73 Bio 131 分类标注（12-02 `bdbd6f33`）
+
+<span style="color:green">**背景。** 此前 Order 73 下 task 131（Biology Lab）所有 episode 都走 BIO-NEW 题库（`bio_tasks.py`）。12-02 `bdbd6f33` 把其中一批已审核的 episode 改走数据库定义路径，并统一使用标准化的类别级任务文本。</span>
+
+<span style="color:green">**核心数据。** `order_delivery/data/order73_bio131_episodes.txt`：每行一个 `episode_key` 整数，表示该批已确认 episode。</span>
+
+<span style="color:green">**`uses_database_task(row)`（新函数，`abaka.py`）：**</span>
+- <span style="color:green">非 Bio 任务：直接返回 `True`（走数据库）。</span>
+- <span style="color:green">Bio 任务：仅当 `organization_id == 15`（Abaka）AND `order_key == 73` AND `task_id == 131` AND `episode_key` 在白名单中，才返回 `True`；否则 `False`（走 BIO-NEW 题库）。</span>
+
+<span style="color:green">**`order73_biology_definition(scenario)`（新函数）：** 返回 `annotation_scope = 'order73_bio131_category'` 的统一定义：任务文本为"Carry out the assigned biology lab task with the materials at the workstation."，含 3 条 instruction_variants，`task_family = 'tool_use'`，`annotation_model = 'OpenAI GPT-6 (Codex)'`。</span>
+
+<span style="color:green">**`repository.py` `abaka_database_task()`：** task 131、scenario 'Biology Lab' 时，若 `uses_database_task(row)` 为 True，返回 `order73_biology_definition()`，不再查 `data_tasks_abaka`。</span>
+
+<span style="color:green">**`build_packet.py` `episode_task()`：** 命中 `annotation_scope == 'order73_bio131_category'` 时，取 `/task_info.task_description` 作为录制提示词（代替 `task_name`），用 `task_id=131` 配对数据库定义，`match_method` 记为 `'order73_bio131_category'`。</span>
+
+<span style="color:green">**优先级更新。** Order 73 Bio 131 白名单 → Drive 审核清单（§3.5，`order_key=73 AND platform_task_id=131`） → BIO-NEW 题库。白名单 episode 不再进入 Drive 清单路径。非白名单、非 Drive 清单的 Order 73 Bio 131 episode 仍走 BIO-NEW。</span>
+
+<span style="color:green">**测试覆盖。** `test_bio_task_mapping.py` 新增 `test_order73_biology_uses_database_only_for_the_recorded_cohort`：白名单内 episode 使用数据库定义，白名单外（`order_key=77`、其他 `organization_id`、不在列表的 `episode_key`）不走此路径；`task_description` 被用作录制提示词；`match_method` 为 `'order73_bio131_category'`。</span>
+
+### 3.8 Verlet "Others"（task 155）供应商审核映射（12-02 `58663b01` → 12-07 `a782b25e`）
+
+<span style="color:green">**背景。** Verlet 录制的 task 155（平台名 "Others"）录制文字多样，之前无法与数据库任务定义对应。12-02 `58663b01` 引入 `verlet_others.py` / `verlet_others.json`，12-07 `a782b25e` 加入了供应商人工审核的分组索引，使任务定义具备可溯性。</span>
+
+<span style="color:green">**路由入口。** `build_packet.episode_task()` 最先判断 `platform_task_id == 155 AND capture_profile == 'verlet_mp4'`，调用 `recorded_others_task(task_info, tasks, episode_id=..., upload_id=..., order_key=...)`，早于 Bio / 非 Bio 分支。</span>
+
+<span style="color:green">**数据文件：**</span>
+| <span style="color:green">文件</span> | <span style="color:green">内容</span> |
+| --- | --- |
+| <span style="color:green">`config/verlet_others.json`</span> | <span style="color:green">100+ 条任务定义，每条含 `recorded_title`、`task_family`、`task_text`、`success_predicate`、`instruction_variants`；按 `title_key(recorded_title)` 建索引</span> |
+| <span style="color:green">`config/verlet_155_review.json`</span> | <span style="color:green">供应商人工审核的分组定义（`a782b25e` 新增），`group_id → {recorded_title, ...}`</span> |
+| <span style="color:green">`config/verlet_155_episode_index.csv`</span> | <span style="color:green">已审核 episode 索引（`a782b25e` 新增），`episode_id, upload_id, group_id`</span> |
+| <span style="color:green">`config/ord73_verlet_155_instructions.json`</span> | <span style="color:green">Order 73 精确文本回退表（12-08 `27414795` 新增，§3.6）</span> |
+
+<span style="color:green">**`recorded_others_task()` 匹配顺序（含三次更新后完整状态）：**</span>
+1. <span style="color:green">从 `/task_info` 取录制文字（优先 `task_description`，次 `task_name`），去掉 `LOGS-` 前缀及方向后缀。</span>
+2. <span style="color:green">**供应商审核分组**（`a782b25e`）：先查 `verlet_155_episode_index.csv` 是否命中该 episode；再查该 upload × title 组合是否命中某组；再按 title 查所有候选组。命中唯一组且组内无 `needs_review` 标记则返回。多候选或方向未确认则报 `TaskMismatch`。</span>
+3. <span style="color:green">**`verlet_others.json` 正则匹配**：已审核分组未命中时，按 `title_key` 在 `verlet_others.json` 里查找。</span>
+4. <span style="color:green">**Order 73 精确回退**（`27414795`）：正则匹配结果为零条且 `order_key == 73` 时，查 `ord73_verlet_155_instructions.json`；仍无结果才报 `TaskMismatch`。</span>
+
+<span style="color:green">**`abaka.py` metadata**：source_profile 为 `verlet_mp4` 且 `task_id == 155` 时，将 `upload_id` 写入 episode 元数据，供转换器查审核索引。</span>
+
+<span style="color:green">**测试覆盖（`a782b25e` 新增 `test_verlet_supplier_review.py`）：** 覆盖审核分组命中、upload × title 歧义、`needs_review` 拒绝、episode 与 upload 对应校验。</span>
+
 ## 4. 单个 episode 的交付流程（`service.process`）
 
 ### 4.1 执行顺序
@@ -206,7 +270,7 @@ not_queued（前端虚拟，无交付行）
 
 | 阶段名 | 这一步在做什么 | 典型错误码 |
 | --- | --- | --- |
-| `eligibility` | 起始阶段，检查订单与 episode 仍然合格；入队后 `task_id` 变化也在此报 | `ineligible`、`task_definition` |
+| `eligibility` | 起始阶段，检查订单与 episode 仍然合格；入队后 `task_id` 变化也在此报。<span style="color:green">**12-02 `a4d4a8a6`**：Org 15/18 下还查 `data_video_duplicate_reviews`，score=100 的 episode 报 `duplicate_video`，不再继续交付。</span> | `ineligible`、`task_definition`、<span style="color:green">`duplicate_video`</span> |
 | `source`（第一次） | Abaka 来源确认；已 `copy_started` 却没有原始 artifact 也在此报 | `source_not_found`、`artifact_missing` |
 | `metadata` | 重建规则并生成转换元数据（设备绑定、上传记录创建时间、任务定义） | `device_mapping`、`episode_metadata`、`task_definition`、`assets_version` |
 | `source`（第二次） | 固定并下载源文件，含 MCAP generation 变化检查 | `source_missing`、`camera_name`、`ambiguous_files`、`source_changed` |
@@ -260,10 +324,11 @@ convert_abaka.py
 | 工位与 rig | episode 的 station 在 profile 覆盖范围内；rig 与设备包一致且受支持 |
 | 参考日期 | `upload_time`（来自 `data_uploads.created_at`）必须是有限正数 |
 | 夹爪标定 | 有合法 `gripper_limits` 则原样解析；没有则在读 MCAP 时累计极值推断；校验端点有限且不相等，元数据与 MCAP 一致 |
-| 读 MCAP | 解码关节、`/task_info`、三路 CameraInfo；检查关节名和维度；相机内参整段内不得变化 |
-| 任务 | 取录制文字匹配任务，写 `task_mapping` 证据 |
-| 相机 | 内参、畸变、尺寸取自 MCAP CameraInfo；视频分辨率须与标定一致 |
+| 读 MCAP | 解码关节、`/task_info`、三路 CameraInfo；检查关节名和维度；相机内参整段内不得变化。<span style="color:green">**Verlet 专属（12-08 `29c87466`）**：读 MCAP 时先经 `episode_messages()` 过滤，同一关节 topic 相同 header 时间戳的重复消息仅保留首条（计数写日志），防止后续"strictly increasing timestamps"报错。Yun 路径不受影响。</span> |
+| 任务 | 取录制文字匹配任务，写 `task_mapping` 证据。<span style="color:green">**task 155 Order 73（12-08 `27414795`）**：正则无匹配时额外查 `ord73_verlet_155_instructions.json` 精确文本（详见 §3.6）。</span> |
+| 相机 | 内参、畸变、尺寸取自 MCAP CameraInfo；视频分辨率须与标定一致。<span style="color:green">**`station_package_optics` 策略（12-07 `1bf7dc93`）**：使用 `station_calibration_v1/delivery_cameras.json` 中的 fitted 外参/内参；从 MCAP 验证分辨率一致，录制 CameraInfo 存入 `sensors.json extra.recorded_camera_info` 供溯源（详见 §10.5）。</span> |
 | 关节限位 | follower 左右 joint1–6 必须在 URDF 限位 ±1e-6 内，否则失败 |
+| <span style="color:green">工位身份绑定</span> | <span style="color:green">**12-07 `1bf7dc93`**：若工位目录含 `calibration.json`，在 preflight 前调用 `bind_recording()`，从 MCAP metadata `station` 字段读取工位 ID 和 `calibration_package_id`，选取对应的 `station_calibration_v1/` 子包；校验 URDF 和相机文件哈希与索引一致，`device_mapping` 写入 `schema_version`、`station_id`、`pose_source`、`urdf_sha256` 等字段。详见 §10.5。</span> |
 
 **阶段 2 `build`**（`build_packet.py`，输出 **T3** packet）：
 1. 读 MCAP，确定相机时间线。
@@ -282,6 +347,8 @@ T1 是客户 kit 规范里的数据等级（T1、T2、T3），要求机器人有
 - 把动作里的夹爪从归一化还原为电机弧度（RealSense 例外，保持 0/1 归一化），重算 `actions.parquet`、`stats.json` 与 `meta/episodes` 的统计。
 - 写 `tier=T1`、`control_rate_hz`、`action_convention`，更新 `sensors.json`、`vector_map` 和 README。
 - 去掉无条件写入的 `pose_not_computable`，再做供应商名扫描，重算 `SHA256SUMS`，写 `evidence.json`。
+- <span style="color:green">**夹爪范围自适应（12-04 `f9113750`）**：新增 `observed_range_if_outside(declared, feedback, motor_commands, native_bounds)` 函数。若 feedback 和 motor_commands 中超出声明端点 ±2% 窗口的样本超过 1%，则将范围扩展至实际观测极值；否则保持声明端点。常量端点（所有样本相等）报错。这使得标定值偏小时仍能通过交付，而不是直接失败。</span>
+- <span style="color:green">**gripper_calibration 回流（12-04 `f9113750`）**：`convert_abaka.py` 在 T1 完成后从 `evidence.json` 读取 `gripper_calibration`，写回 `rows[pid]`，使外层 worker 能在 `files.validation` 中记录最终夹爪标定信息。</span>
 
 常见失败：维度或关节名不符、夹爪端点不一致、follower 越界超过 1%、RealSense 时间戳冲突、`assert` 失败、供应商名命中。
 
@@ -537,7 +604,7 @@ Cursor / VS Code 可装 **Parquet Viewer** 插件做表格预览；`observation.
 2. **只读 MCAP 头**：读前 4096 字节，锁定 generation，手工解析 MCAP Header 的 `library` 字符串，不扫描消息体。
 3. **按上传者类型选 profile**：
    - verlet → `verlet_mp4`，不读 MCAP 头。
-   - yun → `library == svo2_mcap_convert` 为 `yun_zed`；匹配 `mcap-ros2-support X; mcap Y` 为 `yun_rs`（preflight 还要求三个 RealSense CameraInfo topic）；其他报错。
+   - yun → `library == svo2_mcap_convert` 为 `yun_zed`；匹配 `mcap-ros2-support X; mcap Y` 为 `yun_rs`（preflight 还要求三个 RealSense CameraInfo topic）；<span style="color:green">**12-02 `a4d4a8a6`**：`library == 'yam-data-collect task-info editor'` 触发 `_edited_yun_profile()`：流式打开完整 MCAP，从索引核查三路 CameraInfo topic（`high` 960×540、`left`/`right` 848×480，frame_id 匹配）→ `yun_rs`；相机 topic 数量/尺寸/frame_id 不符报错。</span>；其他报错。
    - bayley（共享代传账号）→ `verlet_to_prismax` 为 Verlet；`svo2_mcap_convert` 还需路径形如 `raw/<upload_id>/<staging_id>.mcap`、`upload_id` 与 Cloud SQL 一致，且 `(upload_id, staging_id)` 命中打包的 Foundry 导出表（2026-11-13，`rig='svo2_stereo'`）才算 `yun_zed`；其他报错。
 
 对 Verlet 基线的影响：
@@ -571,9 +638,50 @@ Cursor / VS Code 可装 **Parquet Viewer** 插件做表格预览；`observation.
 | CameraInfo 排序 | 排序 | **不排序**，保持原顺序 | 排序；Aktoria 配对模式保持原序 |
 | 晚到时间戳修正 | 执行 | **跳过** | 执行（配对得到的时间线跳过） |
 | 关节时间戳去重 | 无 | 同时间同值丢弃；同时间不同值或时间倒退报错 | 无 |
-| 帧数不等于 CameraInfo 数 | 报错 | 报错 | 报错；**仅 Aktoria** 可按下标配对 |
+| 帧数不等于 CameraInfo 数 | 报错 | 报错 | 报错；**仅 Aktoria 或 Order 73 Abaka**（见下）可按下标配对 |
 | 严格递增要求 | 是 | 是 | 是 |
 | CameraInfo `frame_id` 校验 | 无 | 须等于 `cameras.json` 的 `child_frame` | 同左 |
+| <span style="color:green">Order 73 Abaka ZED 配对（12-04 `f9113750`）</span> | <span style="color:green">不适用</span> | <span style="color:green">不适用</span> | <span style="color:green">`source_profile == 'yun_zed'` 且 `organization_id == 15`（Abaka）且 `order_key == 73` 时，同样启用 `pair_unmatched_camera_frames_by_index`；配对审计写入 `files.validation.camera_timestamp_pairing`</span> |
+| <span style="color:green">Order 73 ZED 相机排序（12-04 `f9113750`）</span> | <span style="color:green">不适用</span> | <span style="color:green">不适用</span> | <span style="color:green">Order 73 `pair_by_index` 情况下，对已配对时间戳排序（`sort_matched_stamps=True`）</span> |
+
+### 10.5 工位级标定（station calibration）按录制身份选包（12-07 `1bf7dc93`、`a3a8c300`）
+
+<span style="color:green">**背景与动机。** 以往所有 Verlet Abaka 交付共用同一个固定设备包（`verlet_yam4`，§10.1）。实际上每台工位的相机外参不同；12-07 引入 `station_calibration_v1/` 目录，为每台工位每个标定周期存储独立的 URDF 和相机参数，并在转换时按录制元数据选择对应版本。</span>
+
+<span style="color:green">**数据结构 `station_calibration_v1/`：**</span>
+
+```
+station_calibration_v1/
+  index.json               # 所有包 → station_ids、文件哈希、selection{pose_source, urdf_sha256, cameras_sha256}
+  rw-00_2026-08-12/        # 包名 = 工位-日期
+    calibration.json       # 标定元数据（方法、外参矩阵、误差）+ candidate_selection（schema_version, station_id...）
+    cameras.json           # fitted 相机外参/内参
+    delivery_cameras.json  # 交付用（可能与 cameras.json 不同，含 delivery 参数）
+    profile.json           # capture_fps、camera_calibration_policy = 'station_package_optics'
+    grippers.json          # 夹爪端点
+    dual_yam_teleop_station.urdf
+    meshes/…
+  rw-01_2026-08-12/ …
+  zed-61cm-120643/ …
+```
+
+<span style="color:green">**`station_registry.py` 核心接口：**</span>
+- <span style="color:green">`catalog()` / `lookup(source_profile, station_data)`：从 `index.json` 查找匹配工位的包。</span>
+- <span style="color:green">`resolve(mcap_path, source_profile)`：读 MCAP metadata 中的 `station` 字段（`station_id` + `calibration_package_id`）→ 匹配 `index.json` → 返回 `device_mapping`（含 `schema_version='station_calibration_v1'`、`station_id`、`published_package`、`pose_source`、`urdf_sha256`、`cameras_sha256`）。</span>
+- <span style="color:green">`materialize(mapping, destination)`：把指定包的文件复制到目标目录，含 URDF 和 meshes，校验哈希。</span>
+- <span style="color:green">`bind_recording(row, mcap_path, station, urdf, camera_path, profile_path)`：从录制 MCAP 读取工位身份并绑定，将 `device_mapping` 写入 `row`。</span>
+
+<span style="color:green">**转换集成（`convert_abaka.py` `1bf7dc93`）：**</span>
+1. <span style="color:green">若工位目录含 `calibration.json`，转换前调用 `bind_recording()` 选包。</span>
+2. <span style="color:green">`profile.json` 中有 `capture_fps` → 验证 MCAP 实测帧率与声明值一致（±3%），并将 `capture_fps` 写入 `row` 供 `build_packet.py` 使用（决定输出 fps 而非固定读 rig 值）。</span>
+3. <span style="color:green">`camera_calibration_policy == 'station_package_optics'` → 使用 `delivery_cameras.json` 的 fitted 参数，从 MCAP CameraInfo 核查分辨率一致，录制值存入 `sensors.json extra.recorded_camera_info`。</span>
+4. <span style="color:green">T1 完成后，把工位身份写入 `sensors.json extra.station_calibration`；把 `cameras.json`、`delivery_cameras.json`、`profile.json`、`grippers.json`、`calibration.json` 复制到 `supplement/urdf/` 供校验和溯源。</span>
+
+<span style="color:green">**`a3a8c300`（12-07）定稿：** 把每个工位包的 `active_overhead_pose` 从 `supplier_station_measurement` 更新为 `pooled_video_fit`，删除 `candidate/` 子目录，以 fitted 相机外参作为正式交付值。</span>
+
+<span style="color:green">**Luma 交付移除标定注入（`554fa629`，12-07）：** Luma 的 `profiles.py transform()` 移除了原来写入 MCAP 的 `prismax_station_calibration` metadata 和 `station_calibration.zip` attachment；`repository.py` 不再在 Luma snapshot 里保存 `station_calibration_version`；`service.py` 不再检查 calibration 变化。工位标定现在只发生在 Abaka 转换器层面，不影响 Luma 路径。</span>
+
+<span style="color:green">**测试覆盖（`test_station_registry.py`）：** 重命名 `test_alias_and_cached_attachment_are_reproducible` → `test_recorded_alias_selects_expected_station_urdf`，改为验证 URDF 哈希，移除 ZIP 包测试。</span>
 
 ## 11. 维度 B：Aktoria（`organization_id == 18`）策略
 
@@ -582,7 +690,7 @@ Cursor / VS Code 可装 **Parquet Viewer** 插件做表格预览；`observation.
 | # | 规则 | 生效条件 | 非 Aktoria 时 |
 | --- | --- | --- | --- |
 | 1 | ZED 相机帧按下标配对，取较短长度（至少 2 帧），记录 `extra.camera_timestamp_pairing` | 组织 18 **且** `capture_profile == yun_zed` **且** rig 为 `svo2_stereo` | 帧数不一致仍报错 |
-| 2 | 非 Bio 任务只按数据库 `task_id` 取定义，`match_method = database_task_id` | 组织 18 且任务非 Biology | 须通过 MCAP 标题与数据库任务的一致性校验（含 task 49 LiPo 特例） |
+| 2 | 非 Bio 任务只按数据库 `task_id` 取定义，`match_method = database_task_id` | 组织 18 且任务非 Biology。<span style="color:green">**12-02 `a4d4a8a6`**：`use_database_task_id_only` 推广到所有使用数据库任务的交付（`uses_database_task(row)==True`），不再仅限于 Aktoria。</span> | 须通过 MCAP 标题与数据库任务的一致性校验（含 task 49 LiPo 特例） |
 | 3 | 主相机 `high` 的 60 fps 容差：实测 59.4~60.6 视为 60，G04 返回 WARN | 组织 18（`assemble` 与整单报告） | 实测值须是整数帧率（容差 0.5%） |
 | 4 | D02 允许最多 5 个正向 burst，降为 WARN | 组织 18、60 fps、非 `--strict`、全部间隔大于 0 | 任何 burst 都 FAIL |
 | 5 | 把 assembly 报告里的 G04 WARN 并入交付 `warnings` | 组织 18 | 不合并 |
@@ -605,10 +713,10 @@ Cursor / VS Code 可装 **Parquet Viewer** 插件做表格预览；`observation.
 | 检查 | 基线 | Aktoria |
 | --- | --- | --- |
 | D02 帧率 | 声明值、实测值、容器值一致；burst（短于半帧周期）FAIL | 同左；组织 18、60 fps 下 ≤5 个正向 burst 为 WARN |
-| G04 相机一致性 | 单一整数实测帧率 | `high` 相机 59.4~60.6 视为 60 并 WARN，`rep.policy.main_camera_rate` 记录 |
+| G04 相机一致性 | 单一整数实测帧率 | `high` 相机 59.4~60.6 视为 60 并 WARN，`rep.policy.main_camera_rate` 记录。<span style="color:green">**12-03 `44400433`**：Org 15（Abaka）新增 `--abaka-main-60fps` 标志，接受 `high` primary camera **59.5–59.6 fps** 作为标称 60 fps（比 Aktoria ±1% 更窄）；`rep.policy.main_camera_rate` 记为"Abaka nominal 60 fps: 59.5–59.6 fps accepted"；G04 WARN 也并入 Abaka 的交付 `warnings`；`camera_rate_flags(org_id)` 统一管理，不再硬编码 Aktoria。</span> |
 | G01 包已校验 | 全部 PASS 且指纹匹配 | 非 Aktoria 汇总遇到 Aktoria 策略包则 FAIL |
 | C01 转换报告 | 指纹绑定数据、版本、`strict/max_drop_pct/max_invalid_pct` | 增加 `aktoria_main_60fps`；没有 D02 WARN 时该标记被移除 |
-| 交付 `warnings` | kit 的 WARN | 另合并 assembly 的 G04 WARN |
+| 交付 `warnings` | kit 的 WARN | 另合并 assembly 的 G04 WARN。<span style="color:green">**12-03 `44400433`**：Abaka（Org 15）同样合并 G04 WARN。</span> |
 | 失败信息 | `failure.json` | 另解析 `delivery_report.json` 的 FAIL 项，错误码 `abaka_validation` |
 
 ## 13. 订单级差异：Order 77<span style="color:#cf222e">、Order 73</span>
@@ -621,13 +729,17 @@ Cursor / VS Code 可装 **Parquet Viewer** 插件做表格预览；`observation.
 
 Order 77 与 Aktoria 的关系，代码里没有直接体现，两者只是同一批 commit 里相邻的改动。该改动按订单 ID 硬编码，与组织 18 的判断没有关联。
 
+<span style="color:green">**Order 77 额外 episode（12-02 `58663b01`）：** 除了统计显示变更（§11.1 旧内容），`58663b01` 还为 Order 77 放开了"task 必须在 `data_order_items` 里"的限制：`repository.py` 对 Order 77 允许 `data_order_additional_episodes` 中 task 不在 `data_order_items` 的 episode 进入交付队列。这是与统计改动无关的资格判断变更。测试：Order 77 下 task 不在订单 items 的 episode 能被入队，其他订单同情况仍报 `ineligible`。</span>
+
 <span style="color:#cf222e">**Order 73（11-30 新增）**：Verlet 的 Bio Lab 录制中，清单内 episode 的任务改用 Drive 审核定义，硬编码 `order_key == 73`，只作用于 Verlet 账号 `1713449`、平台任务 131，与 Aktoria（组织 18）和 Yun 无关。两个订单都是按订单 ID 硬编码的特例：Order 73 影响任务定义，Order 77 影响统计显示。详见 §3.5。</span>
+
+<span style="color:green">**Order 73（12-08 新增，`27414795`）**：在上述 Drive 审核清单路径之外，还新增了 task 155（Verlet "Others"）的 Order 73 精确文本回退路径（`ord73_verlet_155_instructions.json`），处理正则无法覆盖的指令文本变体。该文件与清单各自独立，分别作用于 task 131（Bio Lab，走 Drive 清单）和 task 155（Others，走精确文本）。详见 §3.6。</span>
 
 ## 14. 各转换阶段的差异对照
 
 | 阶段 | Verlet 基线 | Yun / Aktoria 的主要差异 |
 | --- | --- | --- |
-| preflight | 夹爪四路极值推断；任务按数据库定义或 BIO-NEW | RealSense 不允许有标定记录；ZED 仅 follower 极值；Aktoria 非 Bio 任务只认 `task_id` |
+| preflight | 夹爪四路极值推断；任务按数据库定义或 BIO-NEW；<span style="color:green">读 MCAP 时对关节 topic 相同 header 时间戳去重（12-08 `29c87466`）</span> | RealSense 不允许有标定记录；ZED 仅 follower 极值；Aktoria 非 Bio 任务只认 `task_id` |
 | build | 30 fps、相对时钟、CameraInfo 逐帧 | 60 fps、UTC 时钟；RealSense 时间戳不排序、关节去重；ZED 立体裁剪；Aktoria 下标配对 |
 | t1 | 还原为电机弧度 | RealSense 跳过还原；follower 越界容差 1% |
 | customer_validation | D02 严格 | Aktoria：≤5 个正向 burst 降为 WARN |
@@ -693,9 +805,35 @@ batches          + 整单报告同样带 Aktoria 参数
 21. 整单报告：组织 18 的 Complete Order report 能通过；混入非 Aktoria 策略的包则 G01 或 C01 FAIL。
 22. Order 77：当前成员、历史目标、`not_queued`、`current_members_only`；其他订单结果不变。
 
+### 15.5 12-02 ~ 12-07 新增测试点
+
+35. <span style="color:green">**视频重复度检查（`a4d4a8a6`）。** Org 15/18 下，`data_video_duplicate_reviews` 中 score=100 的 episode 在 `check_eligible()` 阶段报 `duplicate_video` 而不是 `ineligible`；score=99.999 不触发；其他 org 不检查此表。</span>
+36. <span style="color:green">**编辑过 task_info 的 Yun MCAP（`a4d4a8a6`）。** library 为 `'yam-data-collect task-info editor'` 的 Yun 上传：三路相机 topic 和尺寸匹配时识别为 `yun_rs`；相机数量不足/尺寸不符/frame_id 不匹配时报 `source_not_found`。</span>
+37. <span style="color:green">**Order 73 Bio 131 白名单路径（`bdbd6f33`）。** 白名单内 episode 使用 `order73_biology_definition`（`annotation_scope='order73_bio131_category'`），`task_description` 作为录制提示词；白名单外的 Order 73 Bio 131 episode 仍走 BIO-NEW；非 Order 73、非 Org 15 的 task 131 也走 BIO-NEW。</span>
+38. <span style="color:green">**Verlet task 155 供应商审核分组（`a782b25e`）。** 在 `verlet_155_episode_index.csv` 中有记录的 episode 按分组匹配；upload × title 有歧义时 `TaskMismatch`；`needs_review` 的分组拒绝；episode 对应的 upload 与索引不一致报错。</span>
+39. <span style="color:green">**Verlet task 155 `verlet_others.json` 正则兜底（`58663b01`）。** 未在供应商审核分组中命中时，按 `title_key` 在 `verlet_others.json` 查找；命中唯一条目成功；命中多条报错；未命中继续走 Order 73 精确回退（§3.6）或 `TaskMismatch`。</span>
+40. <span style="color:green">**Order 77 额外 task（`58663b01`）。** Order 77 的 `data_order_additional_episodes` 中 task 不在 `data_order_items` 的 episode 能正常入队；其他订单同情况应报 `ineligible`。</span>
+41. <span style="color:green">**Abaka `--abaka-main-60fps` 组装（`44400433`）。** Org 15 的 60 fps Verlet 录制，实测 `high` 相机 59.5 fps：组装通过 G04 WARN，`main_camera_rate` 为"Abaka nominal 60 fps..."；G04 WARN 并入交付 `warnings`。实测 59.49 / 60.61 应 G04 FAIL。整单报告组装同样带此标志。</span>
+42. <span style="color:green">**工位标定包选择（`1bf7dc93`）。** MCAP 中有 `station` metadata 的 Verlet 录制：`station_id` 命中 `index.json` 时，`device_mapping.schema_version='station_calibration_v1'`，`sensors.json extra.station_calibration` 记录工位身份；相机实测分辨率与 `delivery_cameras.json` 不一致时 preflight 失败；`supplement/urdf/` 包含完整标定文件。</span>
+43. <span style="color:green">**工位标定不影响 Luma 交付（`554fa629`）。** Luma 配置的 snapshot 不含 `station_calibration_version`；Luma `transform()` 不写入 `prismax_station_calibration` metadata 和 attachment；旧有 Luma 交付行的 `service.py` 不检查标定变化。</span>
+44. <span style="color:green">**Order 73 Abaka ZED 相机配对（`f9113750`）。** Org 15 + order_key 73 + `yun_zed`：帧数不一致时走下标配对，`camera_timestamp_pairing` 写入 `files.validation`；非 Order 73 / 非 Org 15 / 非 ZED 时仍报错。</span>
+45. <span style="color:green">**T1 夹爪范围自适应（`f9113750`）。** follower 越界样本 ≤1%：保持声明端点；>1%：扩展范围为观测极值；常量端点：报错；T1 完成后 `evidence.json` 的 `gripper_calibration` 被回传到交付记录。</span>
+
+### 15.1（续）12-08 新增测试点
+
+29. <span style="color:green">**Verlet 关节时间戳去重（`29c87466`）。** 构造含重复 header 时间戳的 Verlet MCAP，转换应成功；相同时间戳的第二条消息被丢弃并写入日志；关节数据仅保留首条对应的值；夹爪范围统计只计入去重后的样本数。</span>
+30. <span style="color:green">**Verlet 去重不影响 Yun。** 相同含重复时间戳的 MCAP 以 `yun_rs` 或 `yun_zed` 路径进入时，消息不被去重（原有的"strictly increasing timestamps"报错仍触发）。</span>
+31. <span style="color:green">**task 155 Order 73 精确回退（`27414795`）。** Order 73 下 task 155 episode 的录制文字未命中任何正则，但在 `ord73_verlet_155_instructions.json` 中存在精确键，应成功转换并写入正确任务定义；文字既不匹配正则也不在精确 JSON 中，应报 `TaskMismatch`。</span>
+32. <span style="color:green">**task 155 Order 73 回退不影响其他订单。** `order_key != 73` 时，task 155 正则无匹配仍直接报 `TaskMismatch`，不查精确 JSON。</span>
+33. <span style="color:green">**task 155 正则命中优先。** Order 73 下录制文字同时命中正则和精确 JSON 时，使用正则匹配结果（精确 JSON 是 fallback，不是覆盖）。</span>
+34. <span style="color:green">**资产摘要变化。** 两个 12-08 commit 修改了 `abaka_converter/converter/`，会更新 `assets_sha256`；部署后旧摘要成功行与新行混在同一订单的整单报告行为，与 §6.2 描述一致。</span>
+
 ### 15.4 CI 与部署
 23. `24f000b` 与 `9ec4004` 带 `[skip ci]`，建议补跑 `order_delivery/tests`，尤其 `test_aktoria_camera_rate.py`、`test_repository.py`、`test_yun_capture.py`、`test_abaka_source.py`。
 24. <span style="color:#cf222e">11-30 的 4 个 commit 也全部带 `[skip ci]`，只有 `test_verlet_drive_tasks.py` 的 2 个新用例，没跑过 CI，部署前先手动跑 `order_delivery/tests`。</span>
+46. <span style="color:green">**12-02 ~ 12-08 资产摘要变化。** 15 个 commit 均修改了 `abaka_converter/` 下的文件，部署后 `assets_sha256` 更新；已 `succeeded` 的旧行与新行混在同一订单时，整单报告影响见 §6.2。</span>
+47. <span style="color:green">**12-07 `29c87466`、`cd1ffb08` 带 `[skip ci]`，`638904b3` 为 merge commit。** 其余 12 个 commit 有 CI。部署前重点手动验证：`test_station_registry.py`、`test_bio_task_mapping.py`、`test_verlet_supplier_review.py`、`test_abaka_source.py`、`test_aktoria_camera_rate.py`、`test_gripper_calibration.py`。</span>
+48. <span style="color:green">**Abaka worker CPU 变更（`a782b25e`）。** `cloudbuild.yaml` `_ORDER_DELIVERY_ABAKA_CPU` 由 2 升至 8；部署时确认 Cloud Run 配额足够，同时检查 Memory 8Gi 仍足够新的标定包处理。</span>
 25. <span style="color:#cf222e">长任务模式：设置 `ORDER_DELIVERY_ABAKA_LONG_JOB` 后，`/tasks` 立即返回 `queued`，Job 能领到行并交付；未设置时走原路径；`/batches` 不受影响。</span>
 26. <span style="color:#cf222e">长任务并发：多个 Job 任务不会领到同一行；租约过期的 `processing` 行能被下一次 Job 接手；已有 Job 在跑时不会重复启动；任务约 1 小时后不再领新行。</span>
 27. <span style="color:#cf222e">长任务路径没有任何自动化测试，建议先在 beta 环境用少量行完整走一遍：唤醒、领行、转换、租约过期恢复、`conversion_timeout`。</span>
@@ -713,3 +851,10 @@ batches          + 整单报告同样带 Aktoria 参数
 | 风险重心 | 管线整体 | 共用路径回归，加 Aktoria 放宽边界 |
 | <span style="color:#cf222e">任务来源（11-30）</span> | <span style="color:#cf222e">Order 73 的 Bio Lab 清单内 episode 用 Drive 审核定义；7 个 Bio Lab 任务放行</span> | <span style="color:#cf222e">不受影响</span> |
 | <span style="color:#cf222e">执行方式（11-30）</span> | <span style="color:#cf222e">可选 Cloud Run Job，转换超时 90 分钟</span> | <span style="color:#cf222e">同左（共用）</span> |
+| <span style="color:green">来源识别扩展（12-02）</span> | <span style="color:green">编辑过 task_info 的 Yun MCAP（library='yam-data-collect task-info editor'）→ 流式验证 3 路相机 → `yun_rs`；重复度 score=100 → `duplicate_video` 拒绝</span> | <span style="color:green">Yun 受益；Verlet 路径不受影响</span> |
+| <span style="color:green">Order 73 Bio 131 分类标注（12-02）</span> | <span style="color:green">白名单 episode 走 `order73_bio131_category` 数据库路径，使用标准化定义</span> | <span style="color:green">不受影响（Aktoria 非 Bio 任务仍只认 task_id）</span> |
+| <span style="color:green">task 155 完整审核链（12-02 ~ 12-08）</span> | <span style="color:green">供应商审核分组 → `verlet_others.json` → Order 73 精确回退 → TaskMismatch</span> | <span style="color:green">不受影响</span> |
+| <span style="color:green">Abaka `--abaka-main-60fps`（12-03）</span> | <span style="color:green">Org 15 组装时接受 59.5–59.6 fps 作为标称 60 fps（比 Aktoria 更窄）</span> | <span style="color:green">Aktoria 保持原 ±1% 策略；互斥</span> |
+| <span style="color:green">工位标定（station calibration）（12-07）</span> | <span style="color:green">按 MCAP metadata 中 station_id 选 `station_calibration_v1/` 子包，fitted 外参写入 `supplement/urdf/`</span> | <span style="color:green">Yun 路径未纳入（index 只包含 Verlet 工位）</span> |
+| <span style="color:green">关节去重（12-08）</span> | <span style="color:green">读 MCAP 时对关节 topic 相同 header 时间戳去重（保留首条），解决偶发报错</span> | <span style="color:green">不受影响（Yun 路径不去重）</span> |
+| <span style="color:green">task 155 Order 73 回退（12-08）</span> | <span style="color:green">Order 73 task 155 录制文字无正则命中时精确查 `ord73_verlet_155_instructions.json`</span> | <span style="color:green">不受影响</span> |
